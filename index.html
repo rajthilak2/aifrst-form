@@ -978,12 +978,12 @@ button, .btn {
   <div class="card">
     <div class="submit-zone">
       <div class="submit-info">
-        Fields marked <strong style="color:var(--rust);">*</strong> are required. Clicking <em>Save &amp; Email</em> will: <strong>(1)</strong> download your responses as an XLSX file, then <strong>(2)</strong> open a pre-filled email draft — attach the XLSX and click Send.
+        Fields marked <strong style="color:var(--rust);">*</strong> are required. Clicking <em>Save to SharePoint</em> will generate your responses as an XLSX file and upload it directly to the designated SharePoint document library.
       </div>
       <div class="btn-group">
         <button type="button" class="btn btn-secondary" id="btn-reset">↩ Reset</button>
         <div class="btn-wrap">
-          <button type="button" class="btn btn-primary sp-submit-btn"><span>Save &amp; Email</span> ✦</button>
+          <button type="button" class="btn btn-primary"><span>Save to SharePoint</span> ✦</button>
           <span class="btn-tip">Generates the XLSX and saves it directly to the SharePoint document library</span>
         </div>
       </div>
@@ -1057,12 +1057,12 @@ button, .btn {
   <div class="card">
     <div class="submit-zone">
       <div class="submit-info">
-        Both the <strong>Scope of Work</strong> and <strong>Critical Practice Affirmation</strong> responses will be saved in one XLSX file and emailed to the Delivery Excellence team.
+        Both the <strong>Scope of Work</strong> and <strong>Critical Practice Affirmation</strong> responses will be saved in one XLSX file (two worksheets) and uploaded to the designated <strong>SharePoint</strong> document library.
       </div>
       <div class="btn-group">
         <button type="button" class="btn btn-secondary" id="btn-back-to-sow">← Back to Scope</button>
         <div class="btn-wrap">
-          <button type="button" class="btn btn-primary sp-submit-btn"><span>Save &amp; Email</span> ✦</button>
+          <button type="button" class="btn btn-primary"><span>Save to SharePoint</span> ✦</button>
           <span class="btn-tip">Saves SOW + CPA responses in one Excel file and uploads it to SharePoint</span>
         </div>
       </div>
@@ -5942,11 +5942,11 @@ function getMetricsData() {
   <div class="card">
     <div class="submit-zone">
       <div class="submit-info">
-        Metrics marked <strong style="color:var(--cog-success);">Applicable = Yes</strong> with target and actual values will be saved in the <strong>Metrics Details</strong> worksheet and included in the email.
+        Metrics marked <strong style="color:var(--cog-success);">Applicable = Yes</strong> with target and actual values will be saved in the <strong>Metrics Details</strong> worksheet of the downloaded XLSX.
       </div>
       <div class="btn-group">
         <button type="button" class="btn btn-secondary" id="btn-back-to-cpa">← Back to Scope</button>
-        <button type="button" class="btn btn-primary sp-submit-btn"><span>Save &amp; Email</span> ✦</button>
+        <button type="button" class="btn btn-primary"><span>Save to SharePoint</span> ✦</button>
       </div>
     </div>
   </div>
@@ -5959,7 +5959,7 @@ function getMetricsData() {
   <div class="modal-box" style="width:720px;max-width:calc(100vw - 24px);">
     <div class="modal-header">
       <h3>✦ Submission Ready</h3>
-      <p>XLSX downloaded. Open the email draft, attach the file and send.</p>
+      <p>XLSX generated. Your file is being saved to SharePoint.</p>
     </div>
     <code class="modal-filename" id="modal-filename">AIFirst_file.xlsx</code>
 
@@ -5975,7 +5975,7 @@ function getMetricsData() {
         <div class="modal-step-num" id="modal-step2-num">2</div>
         <div class="modal-step-body">
           <strong>Save to SharePoint List</strong>
-          <span id="modal-sp-status">Click below to open a pre-filled Outlook/Gmail email draft. Attach the downloaded XLSX file and hit Send.</span>
+          <span id="modal-sp-status">Click the button below — your Cognizant session is used automatically. No separate login needed.</span>
         </div>
       </div>
     </div>
@@ -5983,7 +5983,7 @@ function getMetricsData() {
 
 
     <div class="modal-actions">
-      <button class="modal-btn-primary" id="modal-email-btn">📧 Open Email Draft</button>
+      <button class="modal-btn-primary" id="modal-email-btn">☁ Save to SharePoint</button>
       <button class="modal-btn-secondary" id="btn-close-modal">Close</button>
     </div>
   </div>
@@ -6431,7 +6431,7 @@ function buildMailto(p, fileName) {
   const actLines = (p.activities || []).map((a, i) => {
     const name = (a.custom && a.custom !== '(standard)') ? a.custom : a.standard;
     return `  ${i+1}. [${a.phase_label}] ${name}`;
-  }).join('\\n');
+  }).join('\n');
 
   const cpaData = getCPAData();
   const cpaLines = cpaData.map((c, i) =>
@@ -6477,107 +6477,203 @@ AI-First Methodology Form`;
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
-// EMAIL SUBMISSION — Opens pre-filled Outlook/Gmail draft
-// Works from any location — local file, OneDrive, SharePoint, anywhere
+// SHAREPOINT LIST INTEGRATION — SP REST API (no Azure AD app needed)
+// Since this page is hosted ON SharePoint, the user's session cookie is already
+// present. We use SP's /_api/contextinfo to get a request digest, then call
+// the SharePoint REST API directly — zero login popup required.
 // ══════════════════════════════════════════════════════════════════════════════
 
-function buildEmailBody(payload, fileName) {
-  const LINE = '='.repeat(60);
+const SP_CONFIG = {
+  siteUrl:  'https://cognizantonline.sharepoint.com/sites/DeliveryExcellenceReports',
+  listName: 'AIFirst_Submissions',
+};
+
+// ── Get SharePoint Request Digest (CSRF token) — uses the existing session ────
+async function getRequestDigest() {
+  const res = await fetch(`${SP_CONFIG.siteUrl}/_api/contextinfo`, {
+    method:      'POST',
+    credentials: 'include',                    // sends the SharePoint session cookie
+    headers:     { Accept: 'application/json;odata=verbose' }
+  });
+  if (!res.ok) throw new Error('Could not reach SharePoint. Are you signed in to Microsoft 365?');
+  const data = await res.json();
+  return data.d.GetContextWebInformation.FormDigestValue;
+}
+
+// ── Get current user's login name for per-user filtering ─────────────────────
+async function getCurrentUserLogin() {
+  try {
+    const res = await fetch(`${SP_CONFIG.siteUrl}/_api/web/currentuser`, {
+      credentials: 'include',
+      headers: { Accept: 'application/json;odata=verbose' }
+    });
+    const data = await res.json();
+    return data.d?.LoginName || data.d?.Email || 'unknown';
+  } catch { return 'unknown'; }
+}
+
+// ── Ensure all required columns exist on the list ─────────────────────────────
+const SP_COLUMNS = [
+  { name: 'ESA_ID',               type: 'SP.FieldText',          title: 'ESA ID'                       },
+  { name: 'ESA_Project_Name',     type: 'SP.FieldText',          title: 'ESA Project Name'              },
+  { name: 'Submitted_By',         type: 'SP.FieldText',          title: 'Submitted By'                  },
+  { name: 'Team_Account',         type: 'SP.FieldText',          title: 'Team / Account'                },
+  { name: 'Submission_Date',      type: 'SP.FieldText',          title: 'Submission Date'               },
+  { name: 'Applicable_Date_Range',type: 'SP.FieldText',          title: 'Applicable Date Range'         },
+  { name: 'Scope_Description',    type: 'SP.FieldMultiLineText', title: 'Scope Description'             },
+  { name: 'AI_Methodology',       type: 'SP.FieldText',          title: 'AI Delivery Methodology'       },
+  { name: 'AI_Coverage',          type: 'SP.FieldText',          title: 'AI Coverage Areas (SDLC)'      },
+  { name: 'Phase_A',              type: 'SP.FieldText',          title: 'Phase A Name'                  },
+  { name: 'Phase_B',              type: 'SP.FieldText',          title: 'Phase B Name'                  },
+  { name: 'Phase_C',              type: 'SP.FieldText',          title: 'Phase C Name'                  },
+  { name: 'Phases_Tailored',      type: 'SP.FieldText',          title: 'Phases Tailored?'              },
+  { name: 'Activities_Summary',   type: 'SP.FieldMultiLineText', title: 'Critical Activities Summary'   },
+  { name: 'CPA_Summary',          type: 'SP.FieldMultiLineText', title: 'CPA Summary'                   },
+  { name: 'Metrics_Summary',      type: 'SP.FieldMultiLineText', title: 'Metrics Summary'               },
+  { name: 'XLSX_Filename',        type: 'SP.FieldText',          title: 'XLSX Filename'                 },
+  { name: 'Submitted_User_Login', type: 'SP.FieldText',          title: 'Submitted User Login'          },
+];
+
+async function ensureListAndColumns(digest) {
+  const baseUrl  = `${SP_CONFIG.siteUrl}/_api/web`;
+  const listBase = `${baseUrl}/lists/GetByTitle('${encodeURIComponent(SP_CONFIG.listName)}')`;
+
+  // ── 1. Check if list exists; create if not ───────────────────────────────
+  const checkRes = await fetch(listBase, {
+    credentials: 'include',
+    headers: { Accept: 'application/json;odata=verbose' }
+  });
+
+  if (!checkRes.ok) {
+    // Create the list
+    const createRes = await fetch(`${baseUrl}/lists`, {
+      method: 'POST', credentials: 'include',
+      headers: {
+        Accept: 'application/json;odata=verbose',
+        'Content-Type': 'application/json;odata=verbose',
+        'X-RequestDigest': digest,
+      },
+      body: JSON.stringify({
+        __metadata: { type: 'SP.List' },
+        Title:          SP_CONFIG.listName,
+        BaseTemplate:   100,   // Generic List
+        Description:    'AI-First Methodology form submissions',
+      })
+    });
+    if (!createRes.ok) {
+      const err = await createRes.json().catch(() => ({}));
+      throw new Error(err.error?.message?.value || 'Could not create SharePoint list');
+    }
+  }
+
+  // ── 2. Get existing column names ─────────────────────────────────────────
+  const fieldsRes = await fetch(
+    `${listBase}/fields?$select=InternalName`,
+    { credentials: 'include', headers: { Accept: 'application/json;odata=verbose' } }
+  );
+  const fieldsData = await fieldsRes.json();
+  const existing   = new Set((fieldsData.d?.results || []).map(f => f.InternalName));
+
+  // ── 3. Add missing columns ────────────────────────────────────────────────
+  for (const col of SP_COLUMNS) {
+    if (existing.has(col.name)) continue;
+    const isMultiLine = col.type === 'SP.FieldMultiLineText';
+    await fetch(`${listBase}/fields`, {
+      method: 'POST', credentials: 'include',
+      headers: {
+        Accept: 'application/json;odata=verbose',
+        'Content-Type': 'application/json;odata=verbose',
+        'X-RequestDigest': digest,
+      },
+      body: JSON.stringify({
+        __metadata:   { type: col.type },
+        FieldTypeKind: isMultiLine ? 3 : 2,
+        Title:         col.title,
+        StaticName:    col.name,
+        InternalName:  col.name,
+        ...(isMultiLine ? { NumberOfLines: 6, RichText: false } : { MaxLength: 255 }),
+      })
+    });
+  }
+}
+
+// ── Build list item fields from payload ───────────────────────────────────────
+function buildListItem(payload, fileName, userLogin) {
   const activitiesSummary = (payload.activities || []).map((a, i) => {
     const name = (a.custom && a.custom !== '(standard)') ? a.custom : a.standard;
-    return (i+1) + '. [Phase ' + a.phase + '] ' + name;
+    return `${i+1}. [Phase ${a.phase} – ${a.phase_label}] ${name} | Roles: ${a.roles || '—'} | Deliverables: ${a.deliverables || '—'}`;
   }).join('\n');
 
   const cpaData    = getCPAData();
   const cpaSummary = cpaData.map(c => {
-    const just = c.status === 'Not Applicable' ? ' (N/A: ' + (c.justification || 'none') + ')' : '';
-    return c.num + '. ' + c.activity + ' -> ' + c.status + just;
+    const just = c.status === 'Not Applicable' ? ` (Justification: ${c.justification || 'none'})` : '';
+    return `${c.num}. [Phase ${c.phase}] ${c.activity} → ${c.status}${just}`;
   }).join('\n');
 
   const metricsData    = getMetricsData();
   const metricsSummary = metricsData.length > 0
-    ? metricsData.map(m => m.metric + ' | Target: ' + (m.target||'-') + ' | Actual: ' + (m.actual||'-')).join('\n')
+    ? metricsData.map(m => `[${m.section}] ${m.metric} | Target: ${m.target || '—'} | Actual: ${m.actual || '—'}`).join('\n')
     : 'No metrics marked as applicable';
 
-  return [
-    'Dear Delivery Excellence Team,',
-    '',
-    'Please find below the AI-First Methodology Scope of Work submission.',
-    'The XLSX file (' + fileName + ') is attached to this email.',
-    '',
-    LINE,
-    'PROJECT INFORMATION',
-    LINE,
-    'ESA ID           : ' + payload.esa_id,
-    'ESA Project Name : ' + payload.esa_project_name,
-    'Submitted By     : ' + payload.submitted_by,
-    'Team / Account   : ' + (payload.team_account || 'N/A'),
-    'Submission Date  : ' + payload.submission_date,
-    'Date Range       : ' + (payload.applicable_date_range || 'N/A'),
-    '',
-    LINE,
-    'SCOPE DESCRIPTION',
-    LINE,
-    payload.scope_description || '(not provided)',
-    '',
-    LINE,
-    'AI DELIVERY METHODOLOGY',
-    LINE,
-    'Methodology      : ' + payload.ai_methodology,
-    'AI Coverage      : ' + payload.ai_coverage,
-    '',
-    LINE,
-    'DELIVERY PHASES',
-    LINE,
-    'Phase A : ' + payload.phase_a,
-    'Phase B : ' + payload.phase_b,
-    'Phase C : ' + payload.phase_c,
-    '',
-    LINE,
-    'CRITICAL ACTIVITIES',
-    LINE,
-    activitiesSummary,
-    '',
-    LINE,
-    'CRITICAL PRACTICE AFFIRMATION',
-    LINE,
-    cpaSummary,
-    '',
-    LINE,
-    'METRICS',
-    LINE,
-    metricsSummary,
-    '',
-    LINE,
-    'Regards,',
-    payload.submitted_by,
-  ].join('\n');
+  return {
+    __metadata:            { type: `SP.Data.${SP_CONFIG.listName.replace(/\s/g,'_x0020_')}ListItem` },
+    Title:                 payload.esa_project_name || 'Untitled Submission',
+    ESA_ID:                payload.esa_id,
+    ESA_Project_Name:      payload.esa_project_name,
+    Submitted_By:          payload.submitted_by,
+    Team_Account:          payload.team_account || '',
+    Submission_Date:       payload.submission_date,
+    Applicable_Date_Range: payload.applicable_date_range || '',
+    Scope_Description:     payload.scope_description || '',
+    AI_Methodology:        payload.ai_methodology,
+    AI_Coverage:           payload.ai_coverage,
+    Phase_A:               payload.phase_a,
+    Phase_B:               payload.phase_b,
+    Phase_C:               payload.phase_c,
+    Phases_Tailored:       payload.phases_tailored,
+    Activities_Summary:    activitiesSummary,
+    CPA_Summary:           cpaSummary,
+    Metrics_Summary:       metricsSummary,
+    XLSX_Filename:         fileName,
+    Submitted_User_Login:  userLogin,
+  };
 }
 
-function submitViaEmail(payload, fileName) {
-  const to      = 'DEProcessTeam@cognizant.com';
-  const subject = 'AI-First Scope Submission — ' + payload.esa_project_name + ' (ESA ' + payload.esa_id + ')';
-  const body    = buildEmailBody(payload, fileName);
+// ── Main: save to SharePoint List ─────────────────────────────────────────────
+async function saveToSharePointList(payload, fileName) {
+  setModalStatus('authenticating');
+  const digest    = await getRequestDigest();
+  const userLogin = await getCurrentUserLogin();
 
-  // mailto has a ~2000 char URL limit — truncate body if needed
-  const maxBody  = 1800;
-  const bodyTrunc = body.length > maxBody ? body.substring(0, maxBody) + '\n\n[...see attached XLSX for full details]' : body;
+  setModalStatus('preparing');
+  await ensureListAndColumns(digest);
 
-  const mailtoUrl = 'mailto:' + to
-    + '?subject=' + encodeURIComponent(subject)
-    + '&body='    + encodeURIComponent(bodyTrunc);
+  setModalStatus('saving');
+  const item = buildListItem(payload, fileName, userLogin);
 
-  const a = document.createElement('a');
-  a.href = mailtoUrl;
-  a.style.display = 'none';
-  document.body.appendChild(a);
-  a.click();
-  setTimeout(function() { document.body.removeChild(a); }, 500);
+  const res = await fetch(
+    `${SP_CONFIG.siteUrl}/_api/web/lists/GetByTitle('${encodeURIComponent(SP_CONFIG.listName)}')/items`,
+    {
+      method: 'POST', credentials: 'include',
+      headers: {
+        Accept:          'application/json;odata=verbose',
+        'Content-Type':  'application/json;odata=verbose',
+        'X-RequestDigest': digest,
+      },
+      body: JSON.stringify(item)
+    }
+  );
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error?.message?.value || data.error?.message || 'Failed to save list item');
+  return data.d?.ID;
 }
+
 // ── Modal status helper ───────────────────────────────────────────────────────
 function setModalStatus(state) {
   const statusMap = {
-    saving:         { icon: '☁',  text: 'Saving to SharePoint…',               step2color: '#0070CC' },
+    authenticating: { icon: '🔐', text: 'Verifying your SharePoint session…',  step2color: '#0070CC' },
+    preparing:      { icon: '📋', text: 'Setting up SharePoint list…',          step2color: '#0070CC' },
+    saving:         { icon: '☁',  text: 'Saving your submission…',              step2color: '#0070CC' },
     done:           { icon: '✅', text: 'Saved to SharePoint successfully!',     step2color: '#1A8F5C' },
     error:          { icon: '⚠',  text: 'Error — see details below',            step2color: '#D0021B' },
   };
@@ -6615,20 +6711,16 @@ function closeModal() {
 
 async function fireSharePointAndClose() {
   if (!_pendingPayload) { closeModal(); return; }
-  const btn = document.getElementById('modal-email-btn');
-  if (btn) { btn.disabled = true; btn.textContent = '⏳ Saving…'; }
-
   try {
     await saveToSharePointList(_pendingPayload, _pendingFileName);
     setModalStatus('done');
-    showToast('success', '☁ Submission sent to SharePoint! Check your AIFirst_Submissions list to confirm.');
+    showToast('success', '☁ Submission saved to SharePoint list!');
   } catch (err) {
     console.error('SharePoint save error:', err);
     setModalStatus('error');
     const statusEl = document.getElementById('modal-sp-status');
     if (statusEl) statusEl.textContent = '⚠ ' + err.message;
-    showToast('error', '✗ Error: ' + err.message);
-    if (btn) { btn.disabled = false; btn.textContent = '↩ Retry'; }
+    showToast('error', '✗ SharePoint error: ' + err.message);
   }
 }
 
@@ -6946,17 +7038,10 @@ function submitForm() {
   }
 
   try {
-    const payload  = buildPayload();
-    const fileName = generateAndDownloadXLSX(payload);
+    const payload   = buildPayload();
+    const fileName  = generateAndDownloadXLSX(payload);
     document.getElementById('dot-6').classList.add('done');
-
-    // Show uploading toast immediately
-    showToast('success', '⏳ Uploading to SharePoint…');
-
-    // Upload directly — no modal needed
-    submitViaEmail(payload, fileName);
-    showToast('success', '📧 Email draft opened! Attach the XLSX and click Send.');
-
+    setTimeout(() => showModal(fileName, payload), 600);
   } catch (err) {
     console.error(err);
     showToast('error', '✗ Error: ' + err.message);
